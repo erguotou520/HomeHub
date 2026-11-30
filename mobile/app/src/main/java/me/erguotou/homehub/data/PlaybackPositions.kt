@@ -1,6 +1,7 @@
 package me.erguotou.homehub.data
 
 import android.content.Context
+import android.util.Log
 import java.security.MessageDigest
 
 /**
@@ -25,6 +26,8 @@ object PlaybackPositions {
     /** A position untouched for this long is no longer worth resuming. */
     const val STALE_MS: Long = 30L * 24 * 60 * 60 * 1000
 
+    private const val TAG = "PlaybackPositions"
+
     /** Stored as `position:lastTouched`, both epoch/ms. */
     private const val SEPARATOR = ':'
 
@@ -38,8 +41,10 @@ object PlaybackPositions {
             // Expired; sweep would get it eventually, this just avoids
             // resuming a month-old position in the meantime.
             store(context).edit().remove(key).apply()
+            Log.d(TAG, "get $key expired, dropped")
             return null
         }
+        Log.d(TAG, "get $key = ${position}ms")
         return position
     }
 
@@ -48,6 +53,7 @@ object PlaybackPositions {
         store(context).edit()
             .putString(keyOf(url), "$positionMs$SEPARATOR${System.currentTimeMillis()}")
             .apply()
+        Log.d(TAG, "save ${keyOf(url)} = ${positionMs}ms")
     }
 
     fun clear(context: Context, url: String) {

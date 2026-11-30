@@ -257,6 +257,13 @@ private const val PositionSaveMs = 5_000L
 private const val EndOfFileMs = 2_000L
 
 /**
+ * Slack when checking whether a stored position actually landed. Media3 can
+ * report a position a fraction behind a completed seek; anything further off
+ * than this means the restore never took effect and has to be re-applied.
+ */
+private const val SeekSettleMs = 1_000L
+
+/**
  * Press-and-hold speed, the same on both halves: the right half plays at it,
  * the left half rewinds at it. One number keeps the two from drifting apart.
  */
@@ -493,8 +500,18 @@ fun VideoPage(
                             // back to the start instead.
                             playbackState == Player.STATE_READY && !restoredChecked -> {
                                 restoredChecked = true
-                                if (duration > 0 && currentPosition >= duration - EndOfFileMs) {
-                                    seekTo(0L)
+                                val resumeAt = savedPosition
+                                if (resumeAt != null && resumeAt > 0L) {
+                                    if (duration > 0 && resumeAt >= duration - EndOfFileMs) {
+                                        // Re-encoded under the same URL and the old
+                                        // offset is now past the end: start over.
+                                        seekTo(0L)
+                                    } else if (currentPosition < resumeAt - SeekSettleMs) {
+                                        // The pre-prepare seekTo() was dropped (the
+                                        // timeline was still empty). Apply the saved
+                                        // position now that duration is known.
+                                        seekTo(resumeAt)
+                                    }
                                 }
                             }
 

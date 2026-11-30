@@ -565,21 +565,27 @@ fun VideoPage(
         }
     }
 
-    // 返回 / 切到桌面 / 锁屏: the page may never be disposed before the
-    // process is killed, so this is the last chance to record the position.
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle, player) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) rememberPosition()
-        }
-        lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
-    }
-
     // Swipe away pauses; coming back keeps the position (doesn't auto-resume,
     // mirroring the system gallery's manual-play behaviour).
     LaunchedEffect(isCurrentPage) {
         if (!isCurrentPage && player.isPlaying) player.pause()
+    }
+
+    // 锁屏 / 切到后台 / 按 Home: the Activity stops, but the player is not
+    // tied to it, so it used to keep playing into the end — at which point
+    // STATE_ENDED cleared the saved position and a returning user found the
+    // video finished. Pause here instead and save the spot; coming back stays
+    // paused until the user presses play, so no audio leaks out on unlock.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, player) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                rememberPosition()
+                if (player.isPlaying || player.playWhenReady) player.pause()
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
     }
 
     // Press-and-hold. The right half plays at 2x. The left half has to fake

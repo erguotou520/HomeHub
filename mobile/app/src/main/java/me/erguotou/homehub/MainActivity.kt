@@ -15,6 +15,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.result.IntentSenderRequest
 import androidx.appcompat.app.AppCompatActivity
 import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -146,20 +149,42 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                when {
-                    showSetup -> SetupScreen(onFinished = { showSetup = false })
-                    gate == AppLock.State.UNLOCKED -> HomeHubRoot(onConnectTunnel = { connectTunnel() })
-                    // Behind the prompt: wordless, so 已锁定 never flashes.
-                    gate == AppLock.State.AUTHENTICATING -> AuthenticatingGate()
-                    else -> LockScreen(
-                        message = unavailableReason ?: "验证指纹、面容或锁屏密码以进入 HomeHub",
-                        canAuthenticate = canAuthenticate,
-                        onAuthenticate = { AppLock.lock() },
-                        onDisable = {
-                            prefs.biometricLock = false
-                            AppLock.unlock()
+                // 门禁是盖在内容上的一层，而不是把 HomeHubRoot 从 composition
+                // 里摘掉。原来锁屏超时重新验证后，导航栈、正打开的播放器和
+                // 播放位置一起没了——解锁回来只剩主页。盖一层就能原样回来。
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (showSetup) {
+                        SetupScreen(onFinished = { showSetup = false })
+                    } else {
+                        HomeHubRoot(onConnectTunnel = { connectTunnel() })
+                    }
+
+                    if (!showSetup && gate != AppLock.State.UNLOCKED) {
+                        // 不透明背景 + 吃掉触摸：底下的播放器不能露出来，
+                        // 也不能被隔着锁屏点到。
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.background)
+                                .pointerInput(Unit) { detectTapGestures { } },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            // Behind the prompt: wordless, so 已锁定 never flashes.
+                            when (gate) {
+                                AppLock.State.AUTHENTICATING -> AuthenticatingGate()
+                                AppLock.State.LOCKED -> LockScreen(
+                                    message = unavailableReason ?: "验证指纹、面容或锁屏密码以进入 HomeHub",
+                                    canAuthenticate = canAuthenticate,
+                                    onAuthenticate = { AppLock.lock() },
+                                    onDisable = {
+                                        prefs.biometricLock = false
+                                        AppLock.unlock()
+                                    }
+                                )
+                                AppLock.State.UNLOCKED -> Unit
+                            }
                         }
-                    )
+                    }
                 }
             }
         }

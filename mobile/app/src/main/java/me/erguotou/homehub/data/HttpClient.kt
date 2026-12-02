@@ -8,6 +8,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import me.erguotou.homehub.wireguard.TunnelManager
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
@@ -33,6 +34,42 @@ object HttpClientFactory {
 
     /** Upper bound for a cold-start retry: never hang forever on a bad tunnel. */
     private const val TUNNEL_WAIT_MS = 15_000L
+
+    /** 探测服务器是否已可达的超时。同网段直连应在 3s 内完成握手。 */
+    private const val PROBE_TIMEOUT_MS = 3_000L
+
+    /**
+     * 启动时探测「当前网络（未经隧道）能否直连服务器」。用一个独立的短超时
+     * client，绝不装下面那个「等隧道 UP」拦截器——否则探测本身会在隧道没拨时
+     * 空等 15s，失去快速判断同网段的意义。
+     */
+    fun probeReachable(prefs: Prefs): Boolean {
+        if (!prefs.isServerConfigured()) return false
+        val builder = OkHttpClient.Builder()
+            .connectTimeout(PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .callTimeout(PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        if (prefs.trustCustomCert && prefs.serverCertPem.isNotBlank()) {
+            val (socketFactory, trustManager) = trustCustomCertificate(prefs.serverCertPem)
+            if (socketFactory != null && trustManager != null) {
+                builder.sslSocketFactory(socketFactory, trustManager)
+            }
+        }
+        val request = Request.Builder()
+            .url(prefs.baseUrl().trimEnd('/') + "/api/health")
+            .get()
+            .build()
+        val client = builder.build()
+        return try {
+            client.newCall(request).execute().use { it.isSuccessful }
+        } catch (e: Exception) {
+            false
+        } finally {
+            // 一次性 client：释放探测用的连接池和线程池，别让启动探测留下常驻线程。
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
+        }
+    }
 
     fun create(prefs: Prefs, verbose: Boolean = false): OkHttpClient {
         val builder = OkHttpClient.Builder()

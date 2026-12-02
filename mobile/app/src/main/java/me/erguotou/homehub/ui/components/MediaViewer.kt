@@ -8,6 +8,7 @@ import android.graphics.BitmapFactory
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.PopupWindow
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -133,6 +134,27 @@ tailrec fun Context.findHostActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findHostActivity()
     else -> null
+}
+
+/**
+ * 播放期间保持屏幕常亮。HorizontalPager 会同时组合邻居页，若各自直接 add/clear
+ * window flag，滑页时旧页的 clear 会把新页正在播放的 flag 一起清掉。用 owner key
+ * 记下当前是谁持有：只有持有者能清，后来者接管后旧页的 release 就变成空操作。
+ */
+private object ScreenAwake {
+    private var owner: Any? = null
+
+    fun acquire(key: Any, activity: Activity?) {
+        val window = activity?.window ?: return
+        owner = key
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    fun release(key: Any, activity: Activity?) {
+        if (owner != key) return
+        owner = null
+        activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
 }
 
 /**
@@ -586,6 +608,24 @@ fun VideoPage(
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
+    }
+
+    // 播放时禁止熄屏，暂停/滑走/锁屏时恢复系统超时熄屏。
+    val activity = context.findHostActivity()
+    DisposableEffect(player, isCurrentPage, activity) {
+        fun sync() {
+            if (isCurrentPage && player.isPlaying) ScreenAwake.acquire(key, activity)
+            else ScreenAwake.release(key, activity)
+        }
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) = sync()
+        }
+        player.addListener(listener)
+        sync()
+        onDispose {
+            player.removeListener(listener)
+            ScreenAwake.release(key, activity)
+        }
     }
 
     // Press-and-hold. The right half plays at 2x. The left half has to fake

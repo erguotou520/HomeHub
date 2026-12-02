@@ -51,8 +51,13 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import me.erguotou.homehub.data.HttpClientFactory
 import me.erguotou.homehub.data.Prefs
 import me.erguotou.homehub.security.AppLock
 import me.erguotou.homehub.security.GatePolicy
@@ -124,7 +129,7 @@ class MainActivity : AppCompatActivity() {
         AppLock.ensureInitialized(gateEnabled = prefs.biometricLock)
 
         requestNotificationPermission()
-        if (prefs.isWireGuardConfigured()) connectTunnel()
+        connectTunnelIfNeeded()
 
         observeUploadDeletions()
         observeForegroundRelock()
@@ -247,6 +252,22 @@ class MainActivity : AppCompatActivity() {
                 if (prefs.biometricLock) backgroundedAt = SystemClock.elapsedRealtime()
             }
         })
+    }
+
+    /**
+     * 只有在 WG 已配置、且服务器当前直连不通时才拨隧道。同网段（或已在公网
+     * 可达）时跳过拨号——否则会把本机所有流量无谓地拐进 WG，且一旦服务端
+     * 地址本就是 LAN IP，拨号反而可能让原本能通的直连变不通。
+     *
+     * 探测放在 IO 线程（3s 超时），不阻塞 onCreate；只有确认要拨时才切回
+     * 主线程走权限流程，避免在非主线程 launch ActivityResult。
+     */
+    private fun connectTunnelIfNeeded() {
+        if (!prefs.isWireGuardConfigured()) return
+        lifecycleScope.launch(Dispatchers.IO) {
+            if (HttpClientFactory.probeReachable(prefs)) return@launch  // 直连已通，不拨
+            withContext(Dispatchers.Main) { connectTunnel() }
+        }
     }
 
     private fun connectTunnel() {

@@ -58,6 +58,7 @@ import kotlinx.coroutines.withContext
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import me.erguotou.homehub.data.HttpClientFactory
+import me.erguotou.homehub.data.NetworkGate
 import me.erguotou.homehub.data.Prefs
 import me.erguotou.homehub.security.AppLock
 import me.erguotou.homehub.security.GatePolicy
@@ -264,9 +265,29 @@ class MainActivity : AppCompatActivity() {
      */
     private fun connectTunnelIfNeeded() {
         if (!prefs.isWireGuardConfigured()) return
+        // 门禁一旦放行就常开：Activity 重建（旋转/解锁）时不要再武装一次，
+        // 否则隧道早已可用却被重新拦住。
+        if (NetworkGate.ready.value) return
+        // 同步武装门闩：setContent 之后各 ViewModel 的 init 才发首屏请求，
+        // 必须在那之前就把它们拦住，否则又会用旧 socket 抢跑（这正是
+        // 「自动加载卡住、手动刷新却秒开」的时差来源）。
+        NetworkGate.arm()
         lifecycleScope.launch(Dispatchers.IO) {
-            if (HttpClientFactory.probeReachable(prefs)) return@launch  // 直连已通，不拨
-            withContext(Dispatchers.Main) { connectTunnel() }
+            try {
+                if (HttpClientFactory.probeReachable(prefs)) {
+                    // 直连已通，不拨隧道，立刻放行
+                    NetworkGate.open()
+                    return@launch
+                }
+                withContext(Dispatchers.Main) { connectTunnel() }
+                // 隧道 UP 只代表接口建立、握手未必完成。轮询健康接口直到真正
+                // 可达再开门，首屏请求发出的时刻就和手动刷新一样，无缝衔接。
+                HttpClientFactory.waitUntilReachable(prefs)
+            } finally {
+                // 可达、超时或异常都要开门：让请求正常发出/报错，
+                // 绝不能把首屏永久卡在门口。
+                NetworkGate.open()
+            }
         }
     }
 

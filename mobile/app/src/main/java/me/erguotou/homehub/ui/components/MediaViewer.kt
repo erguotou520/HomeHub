@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.graphics.BitmapFactory
+import android.util.Log
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -145,15 +146,25 @@ private object ScreenAwake {
     private var owner: Any? = null
 
     fun acquire(key: Any, activity: Activity?) {
-        val window = activity?.window ?: return
+        val window = activity?.window
+        if (window == null) {
+            Log.d("ScreenAwake", "acquire key=$key SKIP (no activity window)")
+            return
+        }
+        val changed = owner != key
         owner = key
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (changed) Log.d("ScreenAwake", "acquire key=$key -> owner now $key, FLAG set")
     }
 
     fun release(key: Any, activity: Activity?) {
-        if (owner != key) return
+        if (owner != key) {
+            Log.d("ScreenAwake", "release key=$key IGNORE (owner=$owner)")
+            return
+        }
         owner = null
         activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        Log.d("ScreenAwake", "release key=$key -> FLAG cleared, owner null")
     }
 }
 
@@ -488,6 +499,12 @@ fun VideoPage(
     var holdVolume by remember(key) { mutableFloatStateOf(1f) }
     /** Whether the rewind gesture interrupted playback and has to resume it. */
     var holdWasPlaying by remember(key) { mutableStateOf(false) }
+    /**
+     * 唯一驱动屏幕常亮的播放状态。由 onIsPlayingChanged 更新：播放 true、
+     * 暂停/结束 false。用显式 Compose state 而非在回调里直接摸 window flag，
+     * 避免回调捕获的 isCurrentPage 快照过期导致暂停后没恢复熄屏。
+     */
+    var videoPlaying by remember(key) { mutableStateOf(false) }
 
     val player = remember(key) {
         // Whether the resumed position has been sanity-checked against the
@@ -512,6 +529,10 @@ fun VideoPage(
                 addListener(object : Player.Listener {
                     override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                         playbackError = error.errorCodeName
+                    }
+
+                    override fun onIsPlayingChanged(playing: Boolean) {
+                        videoPlaying = playing
                     }
 
                     override fun onPlaybackStateChanged(playbackState: Int) {
@@ -610,20 +631,17 @@ fun VideoPage(
         onDispose { lifecycle.removeObserver(observer) }
     }
 
-    // 播放时禁止熄屏，暂停/滑走/锁屏时恢复系统超时熄屏。
+    // 屏幕常亮严格绑定播放状态：播放时 acquire，暂停/播完/滑走/锁屏时 release，
+    // 恢复系统超时熄屏；再播放又 acquire。videoPlaying 由 onIsPlayingChanged 驱动，
+    // DisposableEffect 随状态变化重组，不再依赖回调里捕获的 isCurrentPage 快照。
     val activity = context.findHostActivity()
-    DisposableEffect(player, isCurrentPage, activity) {
-        fun sync() {
-            if (isCurrentPage && player.isPlaying) ScreenAwake.acquire(key, activity)
-            else ScreenAwake.release(key, activity)
-        }
-        val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) = sync()
-        }
-        player.addListener(listener)
-        sync()
+    DisposableEffect(videoPlaying, isCurrentPage, activity) {
+        val keepAwake = videoPlaying && isCurrentPage
+        Log.d("ScreenAwake", "sync key=$key playing=$videoPlaying current=$isCurrentPage -> ${if (keepAwake) "LOCK" else "RELEASE"}")
+        if (keepAwake) ScreenAwake.acquire(key, activity)
+        else ScreenAwake.release(key, activity)
         onDispose {
-            player.removeListener(listener)
+            // 滑走或页面销毁时，无论当前播放状态如何都交还常亮锁。
             ScreenAwake.release(key, activity)
         }
     }
